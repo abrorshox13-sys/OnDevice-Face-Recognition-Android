@@ -1,6 +1,7 @@
 package com.ml.shubham0204.facenet_android
 
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -16,6 +17,8 @@ import com.ml.shubham0204.facenet_android.presentation.screens.face_list.FaceLis
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Telefon ekrani 24/7 o'chib qolmasligi uchun:
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableEdgeToEdge()
         setContent {
             val navHostController = rememberNavController()
