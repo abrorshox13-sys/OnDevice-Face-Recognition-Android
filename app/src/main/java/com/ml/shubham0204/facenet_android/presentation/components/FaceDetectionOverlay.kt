@@ -39,6 +39,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -52,7 +53,6 @@ class FaceDetectionOverlay(
     private val context: Context,
     private val viewModel: DetectScreenViewModel,
 ) : FrameLayout(context) {
-    // flatSearch = true -> Aniqroq yuz solishtirish
     private val flatSearch: Boolean = true
     private var overlayWidth: Int = 0
     private var overlayHeight: Int = 0
@@ -143,7 +143,6 @@ class FaceDetectionOverlay(
     }
 
     fun initializeCamera(cameraFacing: Int) {
-        // MUHIM TUZATISH: Kamera allaqachon shu tomonda ishlayotgan bo'lsa, qayta ishga tushirmaymiz!
         if (this.cameraFacing == cameraFacing && childCount == 2) {
             return
         }
@@ -240,11 +239,12 @@ class FaceDetectionOverlay(
             }
             CoroutineScope(Dispatchers.IO).launch {
                 val stamped = DoorConfig.stampPhoto(rawBitmap, "$timeText | $personName | $percent% | BLOK", "#FF9800")
-                DoorConfig.sendTelegramPhoto(
+                val (ok, msg) = DoorConfig.sendTelegramPhotoWithStatus(
                     context,
                     stamped,
                     "🛑 Tungi blok paytida $personName keldi (eshik ochilmadi)!\n🎯 O'xshashlik: $percent%\n🕒 Vaqt: $timeText",
                 )
+                if (!ok) DoorConfig.addLog(context, "❌ TG xato: $msg")
             }
             return
         }
@@ -259,11 +259,12 @@ class FaceDetectionOverlay(
         CoroutineScope(Dispatchers.IO).launch {
             DoorConfig.triggerEsp32Open(context)
             val stamped = DoorConfig.stampPhoto(rawBitmap, "$timeText | $personName | $percent% | OCHILDI", "#4CAF50")
-            DoorConfig.sendTelegramPhoto(
+            val (ok, msg) = DoorConfig.sendTelegramPhotoWithStatus(
                 context,
                 stamped,
                 "✅ $personName eshikni ochdi!\n🎯 O'xshashlik: $percent%\n🕒 Vaqt: $timeText",
             )
+            if (!ok) DoorConfig.addLog(context, "❌ TG xato: $msg")
         }
     }
 
@@ -277,30 +278,43 @@ class FaceDetectionOverlay(
         savePhotoToGallery(stamped, fileName)
         DoorConfig.addLog(context, if (isSpoof) "🚨 SOXTA RASM ($percent%)" else "⚠️ BEGONA ($percent%) — Saqlandi")
 
-        post {
-            try {
-                val msg = if (isSpoof) "SOXTA RASM ($percent%)! Saqlandi." else "Begona odam ($percent%)! Rasm saqlandi."
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-            } catch (_: Exception) {}
-        }
-
         val tgCaption = if (isSpoof) {
             "🚨 DIQQAT! Kimdir soxta rasm bilan eshikni ochmoqchi bo'ldi!\n🎯 O'xshashlik: $percent%\n🕒 Vaqt: $timeText"
         } else {
             "⚠️ Eshik oldida begona odam!\n🎯 O'xshashlik: $percent%\n🕒 Vaqt: $timeText"
         }
-        DoorConfig.sendTelegramPhoto(context, stamped, tgCaption)
+        val (ok, msg) = DoorConfig.sendTelegramPhotoWithStatus(context, stamped, tgCaption)
+        if (!ok) DoorConfig.addLog(context, "❌ TG xato: $msg")
+
+        post {
+            try {
+                val toastMsg =
+                    if (ok) {
+                        if (isSpoof) "SOXTA RASM ($percent%)! Telegramga ketdi." else "Begona ($percent%)! Rasm Telegramga ketdi."
+                    } else {
+                        "Rasm saqlandi (TG: $msg)"
+                    }
+                Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
+            } catch (_: Exception) {}
+        }
     }
 
     private fun handleDoorbell(rawBitmap: Bitmap) {
         val timeText = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.getDefault()).format(Date())
-        DoorConfig.addLog(context, "🔔 Qo'ng'iroq chalindi")
         val stamped = DoorConfig.stampPhoto(rawBitmap, "$timeText | QO'NG'IROQ CHALINDI", "#FF9800")
-        DoorConfig.sendTelegramPhoto(
+        savePhotoToGallery(stamped, "Qongiroq_${SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.getDefault()).format(Date())}.jpg")
+        val (ok, msg) = DoorConfig.sendTelegramPhotoWithStatus(
             context,
             stamped,
             "🔔 Eshik qo'ng'irog'i chalindi! Kimdir eshik oldida kutmoqda.\n🕒 Vaqt: $timeText",
         )
+        DoorConfig.addLog(context, if (ok) "🔔 Qo'ng'iroq + rasm yuborildi" else "🔔 Qo'ng'iroq (TG xato: $msg)")
+        post {
+            try {
+                val toastMsg = if (ok) "🔔 Rasm Telegramga yuborildi!" else "❌ Telegram xato: $msg"
+                Toast.makeText(context, toastMsg, Toast.LENGTH_LONG).show()
+            } catch (_: Exception) {}
+        }
     }
 
     private val analyzer =
@@ -315,22 +329,32 @@ class FaceDetectionOverlay(
                 lastAnalyzedTime = currentTime
                 isProcessing = true
 
-                // Xavfsiz piksel nusxalash (rowStride xatosining oldini oladi)
+                // Xavfsiz piksel nusxalash (hech qachon BufferUnderflow xato bermaydi)
                 val plane = image.planes[0]
                 val buffer = plane.buffer
                 buffer.rewind()
+                val width = mediaImage.width
+                val height = mediaImage.height
                 val pixelStride = plane.pixelStride
                 val rowStride = plane.rowStride
-                val rowPadding = rowStride - pixelStride * mediaImage.width
-                if (rowPadding == 0) {
-                    frameBitmap = createBitmap(mediaImage.width, mediaImage.height)
+
+                frameBitmap = createBitmap(width, height)
+                if (rowStride == width * pixelStride) {
                     frameBitmap.copyPixelsFromBuffer(buffer)
                 } else {
-                    val paddedWidth = rowStride / pixelStride
-                    val paddedBitmap = createBitmap(paddedWidth, mediaImage.height)
-                    paddedBitmap.copyPixelsFromBuffer(buffer)
-                    frameBitmap = Bitmap.createBitmap(paddedBitmap, 0, 0, mediaImage.width, mediaImage.height)
-                    paddedBitmap.recycle()
+                    val rowBytes = width * pixelStride
+                    val rowData = ByteArray(rowBytes)
+                    val cleanBuffer = ByteBuffer.allocateDirect(rowBytes * height)
+                    for (row in 0 until height) {
+                        val rowStart = row * rowStride
+                        if (rowStart + rowBytes <= buffer.capacity()) {
+                            buffer.position(rowStart)
+                            buffer.get(rowData, 0, rowBytes)
+                            cleanBuffer.put(rowData)
+                        }
+                    }
+                    cleanBuffer.rewind()
+                    frameBitmap.copyPixelsFromBuffer(cleanBuffer)
                 }
 
                 if (!isImageTransformedInitialized) {
