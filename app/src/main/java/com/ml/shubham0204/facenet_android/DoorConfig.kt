@@ -2,11 +2,18 @@ package com.ml.shubham0204.facenet_android
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 object DoorConfig {
     private const val PREFS_NAME = "smart_door_prefs"
@@ -15,13 +22,30 @@ object DoorConfig {
     private const val KEY_TG_CHAT_ID = "tg_chat_id"
     private const val KEY_ADMIN_PIN = "admin_pin"
     private const val KEY_NIGHT_BRIGHT = "night_bright"
-    private const val KEY_VOICE_ENABLED = "voice_enabled"
+    private const val KEY_ANTI_SPOOF = "anti_spoof"
+    private const val KEY_THRESHOLD_PCT = "threshold_pct"
+    private const val KEY_LOCKDOWN = "lockdown_mode"
+    private const val KEY_EVENT_LOGS = "event_logs"
 
     @Volatile
     var isSettingsOpen: Boolean = false
 
+    @Volatile
+    var doorbellRequested: Boolean = false
+
+    @Volatile
+    var currentThresholdRatio: Float = 0.42f
+
+    @Volatile
+    var currentAntiSpoofEnabled: Boolean = true
+
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun syncRuntimeFlags(context: Context) {
+        currentThresholdRatio = getThresholdPercent(context) / 100f
+        currentAntiSpoofEnabled = isAntiSpoofEnabled(context)
+    }
 
     fun getEsp32Url(context: Context): String =
         prefs(context).getString(KEY_ESP32_URL, "http://192.168.1.50/open?token=12345") ?: ""
@@ -49,7 +73,7 @@ object DoorConfig {
 
     fun setAdminPin(context: Context, value: String) {
         val clean = value.trim()
-        if (clean.isNotEmpty()) {
+        if (clean.length >= 4) {
             prefs(context).edit().putString(KEY_ADMIN_PIN, clean).apply()
         }
     }
@@ -61,11 +85,87 @@ object DoorConfig {
         prefs(context).edit().putBoolean(KEY_NIGHT_BRIGHT, enabled).apply()
     }
 
-    fun isVoiceEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_VOICE_ENABLED, true)
+    fun isAntiSpoofEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_ANTI_SPOOF, true)
 
-    fun setVoiceEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_VOICE_ENABLED, enabled).apply()
+    fun setAntiSpoofEnabled(context: Context, enabled: Boolean) {
+        currentAntiSpoofEnabled = enabled
+        prefs(context).edit().putBoolean(KEY_ANTI_SPOOF, enabled).apply()
+    }
+
+    fun getThresholdPercent(context: Context): Int =
+        prefs(context).getInt(KEY_THRESHOLD_PCT, 42).coerceIn(30, 80)
+
+    fun setThresholdPercent(context: Context, percent: Int) {
+        val clean = percent.coerceIn(30, 80)
+        currentThresholdRatio = clean / 100f
+        prefs(context).edit().putInt(KEY_THRESHOLD_PCT, clean).apply()
+    }
+
+    fun isLockdownEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_LOCKDOWN, false)
+
+    fun setLockdownEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_LOCKDOWN, enabled).apply()
+    }
+
+    @Synchronized
+    fun addLog(context: Context, entry: String) {
+        val time = SimpleDateFormat("dd.MM HH:mm:ss", Locale.getDefault()).format(Date())
+        val line = "$time | $entry"
+        val current = getLogs(context).toMutableList()
+        current.add(0, line)
+        val trimmed = current.take(30)
+        prefs(context).edit().putString(KEY_EVENT_LOGS, trimmed.joinToString("\n")).apply()
+    }
+
+    @Synchronized
+    fun getLogs(context: Context): List<String> {
+        val raw = prefs(context).getString(KEY_EVENT_LOGS, "") ?: ""
+        if (raw.isBlank()) return emptyList()
+        return raw.split("\n").filter { it.isNotBlank() }
+    }
+
+    @Synchronized
+    fun clearLogs(context: Context) {
+        prefs(context).edit().remove(KEY_EVENT_LOGS).apply()
+    }
+
+    fun stampPhoto(source: Bitmap, infoLine: String, accentHex: String): Bitmap {
+        val maxWidth = 960
+        val base =
+            if (source.width > maxWidth) {
+                val ratio = maxWidth.toFloat() / source.width.toFloat()
+                val newH = (source.height * ratio).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(source, maxWidth, newH, true)
+            } else {
+                source
+            }
+        val result = base.copy(Bitmap.Config.ARGB_8888, true)
+        val canvas = Canvas(result)
+        val w = result.width.toFloat()
+        val h = result.height.toFloat()
+        val barHeight = (h * 0.11f).coerceAtLeast(56f)
+
+        val bgPaint = Paint().apply {
+            color = Color.argb(210, 0, 0, 0)
+            style = Paint.Style.FILL
+        }
+        canvas.drawRect(0f, h - barHeight, w, h, bgPaint)
+
+        val linePaint = Paint().apply {
+            color = Color.parseColor(accentHex)
+            style = Paint.Style.FILL
+        }
+        canvas.drawRect(0f, h - barHeight, w, h - barHeight + 6f, linePaint)
+
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = (barHeight * 0.40f).coerceIn(18f, 38f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        canvas.drawText(infoLine, 16f, h - (barHeight * 0.34f), textPaint)
+        return result
     }
 
     fun triggerEsp32Open(context: Context): Boolean {
@@ -120,13 +220,13 @@ object DoorConfig {
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
-                connectTimeout = 8000
-                readTimeout = 8000
+                connectTimeout = 10000
+                readTimeout = 10000
                 setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
             }
 
             val baos = ByteArrayOutputStream()
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 85, baos)
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 80, baos)
             val imageBytes = baos.toByteArray()
 
             DataOutputStream(conn.outputStream).use { out ->
@@ -140,7 +240,7 @@ object DoorConfig {
                 out.writeBytes("\r\n")
 
                 out.writeBytes("--$boundary\r\n")
-                out.writeBytes("Content-Disposition: form-data; name=\"photo\"; filename=\"stranger.jpg\"\r\n")
+                out.writeBytes("Content-Disposition: form-data; name=\"photo\"; filename=\"door.jpg\"\r\n")
                 out.writeBytes("Content-Type: image/jpeg\r\n\r\n")
                 out.write(imageBytes)
                 out.writeBytes("\r\n")
