@@ -7,7 +7,6 @@ import androidx.activity.compose.ManagedActivityResultLauncher
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
-import androidx.camera.core.CameraSelector
 import androidx.camera.core.ExperimentalGetImage
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -402,12 +401,12 @@ private fun DoorSettingsDialog(onDismiss: () -> Unit) {
                         DoorConfig.setTelegramToken(context, tgToken)
                         DoorConfig.setTelegramChatId(context, tgChatId)
                         CoroutineScope(Dispatchers.IO).launch {
-                            val tgOk = DoorConfig.sendTelegramMessage(context, "🔔 Test: Aqlli eshik tizimi ulandi!")
+                            val (tgOk, tgMsg) = DoorConfig.sendTelegramTestPhoto(context)
                             val espOk = DoorConfig.triggerEsp32Open(context)
                             withContext(Dispatchers.Main) {
                                 Toast.makeText(
                                     context,
-                                    "Telegram: ${if (tgOk) "OK" else "Yo'q"} | ESP32: ${if (espOk) "OK" else "Yo'q"}",
+                                    "Telegram rasm: ${if (tgOk) "OK" else tgMsg} | ESP32: ${if (espOk) "OK" else "Yo'q"}",
                                     Toast.LENGTH_LONG,
                                 ).show()
                             }
@@ -415,7 +414,7 @@ private fun DoorSettingsDialog(onDismiss: () -> Unit) {
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Test: Telegram va ESP32 tekshirish")
+                    Text("Test: Telegram RASM va ESP32 tekshirish")
                 }
             }
         },
@@ -495,7 +494,7 @@ private fun ScreenUI(viewModel: DetectScreenViewModel) {
                 if (now - lastBellClick > 5000L) {
                     lastBellClick = now
                     DoorConfig.doorbellRequested = true
-                    Toast.makeText(context, "🔔 Qo'ng'iroq yuborildi!", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "🔔 Qo'ng'iroq bosildi! Rasm olinmoqda...", Toast.LENGTH_SHORT).show()
                 }
             },
             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF9800)),
