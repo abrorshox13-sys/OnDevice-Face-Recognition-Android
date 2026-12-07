@@ -26,10 +26,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Face
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -45,7 +48,8 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -75,7 +79,6 @@ import kotlinx.coroutines.withContext
 import org.koin.androidx.compose.koinViewModel
 
 private val cameraPermissionStatus = mutableStateOf(false)
-private val cameraFacing = mutableIntStateOf(CameraSelector.LENS_FACING_BACK)
 private lateinit var cameraPermissionLauncher: ManagedActivityResultLauncher<String, Boolean>
 
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
@@ -87,9 +90,14 @@ fun DetectScreen(onOpenFaceListClick: (() -> Unit)) {
     var showPinDialog by remember { mutableStateOf(false) }
     var pendingAction by remember { mutableStateOf("") }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var showHistoryDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(showPinDialog, showSettingsDialog) {
-        DoorConfig.isSettingsOpen = showPinDialog || showSettingsDialog
+    LaunchedEffect(Unit) {
+        DoorConfig.syncRuntimeFlags(context)
+    }
+
+    LaunchedEffect(showPinDialog, showSettingsDialog, showHistoryDialog) {
+        DoorConfig.isSettingsOpen = showPinDialog || showSettingsDialog || showHistoryDialog
     }
 
     FaceNetAndroidTheme {
@@ -101,7 +109,7 @@ fun DetectScreen(onOpenFaceListClick: (() -> Unit)) {
                     title = {
                         Text(
                             text = stringResource(id = R.string.app_name),
-                            style = MaterialTheme.typography.headlineSmall,
+                            style = MaterialTheme.typography.titleMedium,
                         )
                     },
                     actions = {
@@ -114,6 +122,17 @@ fun DetectScreen(onOpenFaceListClick: (() -> Unit)) {
                             Icon(
                                 imageVector = Icons.Default.Lock,
                                 contentDescription = "Unlock Door with PIN",
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                pendingAction = "history"
+                                showPinDialog = true
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Info,
+                                contentDescription = "Door History",
                             )
                         }
                         IconButton(
@@ -160,6 +179,7 @@ fun DetectScreen(onOpenFaceListClick: (() -> Unit)) {
                 title =
                     when (pendingAction) {
                         "unlock" -> "PIN bilan eshikni ochish"
+                        "history" -> "Eshik jurnali (PIN)"
                         "settings" -> "Sozlamalar (PIN)"
                         else -> "Odamlar ro'yxati (PIN)"
                     },
@@ -168,8 +188,10 @@ fun DetectScreen(onOpenFaceListClick: (() -> Unit)) {
                     showPinDialog = false
                     when (pendingAction) {
                         "faces" -> onOpenFaceListClick()
+                        "history" -> showHistoryDialog = true
                         "settings" -> showSettingsDialog = true
                         "unlock" -> {
+                            DoorConfig.addLog(context, "🔑 PIN-kod orqali ochildi")
                             Toast.makeText(context, "PIN to'g'ri! Eshik ochildi.", Toast.LENGTH_SHORT).show()
                             CoroutineScope(Dispatchers.IO).launch {
                                 DoorConfig.triggerEsp32Open(context)
@@ -183,6 +205,10 @@ fun DetectScreen(onOpenFaceListClick: (() -> Unit)) {
 
         if (showSettingsDialog) {
             DoorSettingsDialog(onDismiss = { showSettingsDialog = false })
+        }
+
+        if (showHistoryDialog) {
+            DoorHistoryDialog(onDismiss = { showHistoryDialog = false })
         }
     }
 }
@@ -246,6 +272,49 @@ private fun PinCheckDialog(
 }
 
 @Composable
+private fun DoorHistoryDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var logs by remember { mutableStateOf(DoorConfig.getLogs(context)) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("📜 Eshik Jurnali (oxirgi 30 ta)") },
+        text = {
+            if (logs.isEmpty()) {
+                Text("Hozircha hech qanday hodisa yo'q.")
+            } else {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    logs.forEach { line ->
+                        Text(
+                            text = line,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) {
+                Text("Yopish")
+            }
+        },
+        dismissButton = {
+            if (logs.isNotEmpty()) {
+                TextButton(
+                    onClick = {
+                        DoorConfig.clearLogs(context)
+                        logs = emptyList()
+                    },
+                ) {
+                    Text("Tozalash")
+                }
+            }
+        },
+    )
+}
+
+@Composable
 private fun DoorSettingsDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
     var espUrl by remember { mutableStateOf(DoorConfig.getEsp32Url(context)) }
@@ -253,7 +322,9 @@ private fun DoorSettingsDialog(onDismiss: () -> Unit) {
     var tgChatId by remember { mutableStateOf(DoorConfig.getTelegramChatId(context)) }
     var adminPin by remember { mutableStateOf(DoorConfig.getAdminPin(context)) }
     var nightBright by remember { mutableStateOf(DoorConfig.isNightBrightnessEnabled(context)) }
-    var voiceEnabled by remember { mutableStateOf(DoorConfig.isVoiceEnabled(context)) }
+    var antiSpoof by remember { mutableStateOf(DoorConfig.isAntiSpoofEnabled(context)) }
+    var lockdownMode by remember { mutableStateOf(DoorConfig.isLockdownEnabled(context)) }
+    var thresholdPct by remember { mutableFloatStateOf(DoorConfig.getThresholdPercent(context).toFloat()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -288,12 +359,18 @@ private fun DoorSettingsDialog(onDismiss: () -> Unit) {
                 OutlinedTextField(
                     value = adminPin,
                     onValueChange = { adminPin = it },
-                    label = { Text("Admin PIN-kod") },
+                    label = { Text("Admin PIN-kod (kamida 4 ta)") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(modifier = Modifier.height(12.dp))
+                Text("Tanish aniqligi chegarasi: ${thresholdPct.toInt()}%")
+                Slider(
+                    value = thresholdPct,
+                    onValueChange = { thresholdPct = it },
+                    valueRange = 30f..80f,
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -307,8 +384,16 @@ private fun DoorSettingsDialog(onDismiss: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Ovozli xabar (TTS)", modifier = Modifier.weight(1f))
-                    Switch(checked = voiceEnabled, onCheckedChange = { voiceEnabled = it })
+                    Text("Soxta rasm himoyasi (Anti-Spoof)", modifier = Modifier.weight(1f))
+                    Switch(checked = antiSpoof, onCheckedChange = { antiSpoof = it })
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("🛑 Tungi Blok (yuz bilan ochmaslik)", modifier = Modifier.weight(1f))
+                    Switch(checked = lockdownMode, onCheckedChange = { lockdownMode = it })
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedButton(
@@ -342,7 +427,9 @@ private fun DoorSettingsDialog(onDismiss: () -> Unit) {
                     DoorConfig.setTelegramChatId(context, tgChatId)
                     DoorConfig.setAdminPin(context, adminPin)
                     DoorConfig.setNightBrightnessEnabled(context, nightBright)
-                    DoorConfig.setVoiceEnabled(context, voiceEnabled)
+                    DoorConfig.setAntiSpoofEnabled(context, antiSpoof)
+                    DoorConfig.setThresholdPercent(context, thresholdPct.toInt())
+                    DoorConfig.setLockdownEnabled(context, lockdownMode)
                     Toast.makeText(context, "Sozlamalar saqlandi!", Toast.LENGTH_SHORT).show()
                     onDismiss()
                 },
@@ -360,13 +447,16 @@ private fun DoorSettingsDialog(onDismiss: () -> Unit) {
 
 @Composable
 private fun ScreenUI(viewModel: DetectScreenViewModel) {
-    Box {
+    val context = LocalContext.current
+    var lastBellClick by remember { mutableLongStateOf(0L) }
+
+    Box(modifier = Modifier.fillMaxSize()) {
         Camera(viewModel)
         DelayedVisibility(viewModel.getNumPeople() > 0) {
             val metrics by remember { viewModel.faceDetectionMetricsState }
             Column {
                 Text(
-                    text = "Recognition on ${viewModel.getNumPeople()} face(s)",
+                    text = "Bazadagi yuzlar: ${viewModel.getNumPeople()} ta",
                     color = Color.White,
                     modifier = Modifier.fillMaxWidth(),
                     textAlign = TextAlign.Center,
@@ -374,16 +464,12 @@ private fun ScreenUI(viewModel: DetectScreenViewModel) {
                 Spacer(modifier = Modifier.weight(1f))
                 metrics?.let {
                     Text(
-                        text =
-                            "face detection: ${it.timeFaceDetection} ms" +
-                                "\nface embedding: ${it.timeFaceEmbedding} ms" +
-                                "\nvector search: ${it.timeVectorSearch} ms\n" +
-                                "spoof detection: ${it.timeFaceSpoofDetection} ms",
+                        text = "detection: ${it.timeFaceDetection}ms | spoof: ${it.timeFaceSpoofDetection}ms",
                         color = Color.White,
                         modifier =
                             Modifier
                                 .fillMaxWidth()
-                                .padding(bottom = 24.dp),
+                                .padding(bottom = 84.dp),
                         textAlign = TextAlign.Center,
                     )
                 }
@@ -391,7 +477,7 @@ private fun ScreenUI(viewModel: DetectScreenViewModel) {
         }
         DelayedVisibility(viewModel.getNumPeople() == 0L) {
             Text(
-                text = "No images in database",
+                text = "Bazada rasm yo'q (👤 bosib qo'shing)",
                 color = Color.White,
                 modifier =
                     Modifier
@@ -402,6 +488,28 @@ private fun ScreenUI(viewModel: DetectScreenViewModel) {
                 textAlign = TextAlign.Center,
             )
         }
+
+        Button(
+            onClick = {
+                val now = System.currentTimeMillis()
+                if (now - lastBellClick > 5000L) {
+                    lastBellClick = now
+                    DoorConfig.doorbellRequested = true
+                    Toast.makeText(context, "🔔 Qo'ng'iroq yuborildi!", Toast.LENGTH_SHORT).show()
+                }
+            },
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF9800)),
+            shape = RoundedCornerShape(24.dp),
+            modifier =
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 24.dp, start = 24.dp, end = 24.dp)
+                    .fillMaxWidth()
+                    .height(52.dp),
+        ) {
+            Text(text = "🔔 QO'NG'IROQ CHALISH", color = Color.White)
+        }
+
         AppAlertDialog()
     }
 }
@@ -439,14 +547,14 @@ private fun Camera(viewModel: DetectScreenViewModel) {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(
-                "Allow Camera Permissions\nThe app cannot work without the camera permission.",
+                "Kameraga ruxsat bering\nIlova kamerasiz ishlay olmaydi.",
                 textAlign = TextAlign.Center,
             )
             Button(
                 onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
                 modifier = Modifier.align(Alignment.CenterHorizontally),
             ) {
-                Text(text = "Allow")
+                Text(text = "Ruxsat berish")
             }
         }
     }
@@ -459,9 +567,6 @@ private fun camaraPermissionDialog() {
         "ALLOW",
         "CLOSE",
         onPositiveButtonClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
-        onNegativeButtonClick = {
-            // TODO: Handle deny camera permission action
-            //       close the app
-        },
+        onNegativeButtonClick = {},
     )
 }
