@@ -197,8 +197,8 @@ object DoorConfig {
             val url = URL("https://api.telegram.org/bot$token/sendMessage?chat_id=$chatId&text=$encodedText")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 5000
-                readTimeout = 5000
+                connectTimeout = 8000
+                readTimeout = 8000
             }
             val code = conn.responseCode
             conn.disconnect()
@@ -209,27 +209,27 @@ object DoorConfig {
         }
     }
 
-    fun sendTelegramPhoto(context: Context, bitmap: Bitmap, caption: String): Boolean {
+    fun sendTelegramPhotoWithStatus(
+        context: Context,
+        bitmap: Bitmap,
+        caption: String,
+    ): Pair<Boolean, String> {
         val token = getTelegramToken(context).trim()
         val chatId = getTelegramChatId(context).trim()
-        if (token.isEmpty() || chatId.isEmpty()) return false
+        if (token.isEmpty() || chatId.isEmpty()) {
+            return Pair(false, "Token yoki Chat ID kiritilmagan")
+        }
 
         return try {
             val boundary = "----DoorLockBoundary${System.currentTimeMillis()}"
             val url = URL("https://api.telegram.org/bot$token/sendPhoto")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = 10000
-                readTimeout = 10000
-                setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
-            }
 
-            val baos = ByteArrayOutputStream()
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 80, baos)
-            val imageBytes = baos.toByteArray()
+            val imgStream = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 80, imgStream)
+            val imageBytes = imgStream.toByteArray()
 
-            DataOutputStream(conn.outputStream).use { out ->
+            val bodyStream = ByteArrayOutputStream()
+            DataOutputStream(bodyStream).use { out ->
                 out.writeBytes("--$boundary\r\n")
                 out.writeBytes("Content-Disposition: form-data; name=\"chat_id\"\r\n\r\n")
                 out.writeBytes("$chatId\r\n")
@@ -248,12 +248,52 @@ object DoorConfig {
                 out.writeBytes("--$boundary--\r\n")
                 out.flush()
             }
+            val bodyBytes = bodyStream.toByteArray()
+
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                doInput = true
+                useCaches = false
+                connectTimeout = 15000
+                readTimeout = 15000
+                setFixedLengthStreamingMode(bodyBytes.size)
+                setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            }
+
+            conn.outputStream.use { it.write(bodyBytes) }
             val code = conn.responseCode
+            val msg = if (code in 200..299) {
+                "OK"
+            } else {
+                val err = try {
+                    conn.errorStream?.bufferedReader()?.readText() ?: ""
+                } catch (_: Exception) {
+                    ""
+                }
+                "HTTP $code $err"
+            }
             conn.disconnect()
-            code in 200..299
+            Pair(code in 200..299, msg)
         } catch (e: Exception) {
             e.printStackTrace()
-            false
+            Pair(false, e.message ?: "Tarmoq xatosi")
         }
+    }
+
+    fun sendTelegramPhoto(context: Context, bitmap: Bitmap, caption: String): Boolean =
+        sendTelegramPhotoWithStatus(context, bitmap, caption).first
+
+    fun sendTelegramTestPhoto(context: Context): Pair<Boolean, String> {
+        val bmp = Bitmap.createBitmap(480, 270, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.parseColor("#1B5E20"))
+        val timeText = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.getDefault()).format(Date())
+        val stamped = stampPhoto(bmp, "$timeText | TEST RASM | 100%", "#4CAF50")
+        return sendTelegramPhotoWithStatus(
+            context,
+            stamped,
+            "🔔 Test rasm muvaffaqiyatli ulandi!\n🕒 Vaqt: $timeText",
+        )
     }
 }
